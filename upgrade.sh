@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# v19.10.25 GitHub upgrade: migrations, usage accounting repair, node sync, and optional full core reconciliation.
+# v2.2.2 GitHub upgrade: migrations, usage accounting repair, node sync, Ubuntu 24.04 iptables persistence, and optional full core reconciliation.
 FULL_SERVICE_SYNC=${IRONPANEL_FULL_SERVICE_SYNC:-0}
 DEFER_RESTART=${IRONPANEL_DEFER_RESTART:-0}
 SKIP_CORE_REPAIR=${IRONPANEL_SKIP_CORE_REPAIR:-0}
@@ -23,31 +23,39 @@ run_upgrade_db_safe(){
     "$APP_DIR/.venv/bin/flask" --app run.py upgrade-db
   fi
 }
+
+install_watchdog_unit(){
+  if [[ -f "$APP_DIR/scripts/ironpanel_watchdog.sh" ]]; then
+    chmod +x "$APP_DIR/scripts/ironpanel_watchdog.sh" || true
+  fi
+  cp -f "$APP_DIR/scripts/ironpanel-watchdog.service" /etc/systemd/system/ironpanel-watchdog.service 2>/dev/null || true
+  cp -f "$APP_DIR/scripts/ironpanel-watchdog.timer" /etc/systemd/system/ironpanel-watchdog.timer 2>/dev/null || true
+}
+
 if [[ "${1:-}" == "--restart-only" ]]; then
   chmod +x "$APP_DIR/scripts/"*.sh "$APP_DIR/scripts/"*.py 2>/dev/null || true
-chmod +x "$APP_DIR/scripts/update_from_github.sh" "$APP_DIR/scripts/safe_update.sh" 2>/dev/null || true
+  chmod +x "$APP_DIR/scripts/update_from_github.sh" "$APP_DIR/scripts/safe_update.sh" 2>/dev/null || true
 
-# v15.5: force OpenVPN server config refresh to remove old auth-user-pass/user drop remnants.
-if [[ -f /etc/openvpn/server/server.conf ]]; then
-  sed -i '/^auth-user-pass-verify/d;/^client-cert-not-required/d;/^verify-client-cert none/d;/^username-as-common-name/d;/^plugin .*openvpn-plugin-auth-pam/d;/^user nobody/d;/^group nogroup/d' /etc/openvpn/server/server.conf || true
-fi
-if [[ -f "$APP_DIR/scripts/repair_xray.sh" ]]; then bash "$APP_DIR/scripts/repair_xray.sh" >/dev/null 2>&1 || true; fi
-# v16.1: repair Xray runtime permissions before restarting services
+  # v15.5: force OpenVPN server config refresh to remove old auth-user-pass/user drop remnants.
+  if [[ -f /etc/openvpn/server/server.conf ]]; then
+    sed -i '/^auth-user-pass-verify/d;/^client-cert-not-required/d;/^verify-client-cert none/d;/^username-as-common-name/d;/^plugin .*openvpn-plugin-auth-pam/d;/^user nobody/d;/^group nogroup/d' /etc/openvpn/server/server.conf || true
+  fi
+  if [[ -f "$APP_DIR/scripts/repair_xray.sh" ]]; then bash "$APP_DIR/scripts/repair_xray.sh" >/dev/null 2>&1 || true; fi
 
-# v19.9.8: self-healing watchdog for panel down/crash states.
-if [[ -f "$APP_DIR/scripts/ironpanel_watchdog.sh" ]]; then chmod +x "$APP_DIR/scripts/ironpanel_watchdog.sh" || true; fi
-cp -f "$APP_DIR/scripts/ironpanel-watchdog.service" /etc/systemd/system/ironpanel-watchdog.service 2>/dev/null || true
-cp -f "$APP_DIR/scripts/ironpanel-watchdog.timer" /etc/systemd/system/ironpanel-watchdog.timer 2>/dev/null || true
-systemctl daemon-reload
-systemctl enable --now ironpanel-watchdog.timer >/dev/null 2>&1 || true
-  if [[ "$DEFER_RESTART" != "1" ]]; then systemctl restart ironpanel; fi
-if [[ "$DEFER_RESTART" != "1" ]]; then systemctl restart ironpanel-sales-bot >/dev/null 2>&1 || true; fi
-if [[ "$DEFER_RESTART" != "1" ]]; then systemctl restart ironpanel-admin-bot >/dev/null 2>&1 || true; fi
-if [[ "$DEFER_RESTART" != "1" ]]; then systemctl restart xray >/dev/null 2>&1 || true; fi
+  install_watchdog_unit
+  systemctl daemon-reload
+  systemctl enable --now ironpanel-watchdog.timer >/dev/null 2>&1 || true
+  if [[ "$DEFER_RESTART" != "1" ]]; then
+    systemctl restart ironpanel
+    systemctl restart ironpanel-sales-bot >/dev/null 2>&1 || true
+    systemctl restart ironpanel-admin-bot >/dev/null 2>&1 || true
+    systemctl restart xray >/dev/null 2>&1 || true
+  fi
   echo "Ironpanel restarted."
   exit 0
 fi
-mkdir -p "$APP_DIR" "$ETC_DIR"
+
+mkdir -p "$APP_DIR" "$ETC_DIR" /etc/iptables
 apt-get update >/dev/null 2>&1 || true
 DEBIAN_FRONTEND=noninteractive apt-get install -y sqlite3 snapd ca-certificates python3-venv python3-pip >/dev/null 2>&1 || true
 if [[ -f "$SRC_DIR/scripts/repair_certbot.sh" ]]; then bash "$SRC_DIR/scripts/repair_certbot.sh" >/dev/null 2>&1 || true; fi
@@ -77,12 +85,12 @@ PANEL_PORT_DB=$("$APP_DIR/.venv/bin/python" - <<'PY' || true
 import os, sqlite3
 p=os.environ.get('DATABASE_URL','')
 if p.startswith('sqlite:///'):
-    db=p.replace('sqlite:///','',1)
-    try:
-        con=sqlite3.connect(db); cur=con.cursor()
-        cur.execute("select value from app_setting where key='port_panel'")
-        row=cur.fetchone(); print(row[0] if row else '')
-    except Exception: pass
+  db=p.replace('sqlite:///','',1)
+  try:
+    con=sqlite3.connect(db); cur=con.cursor()
+    cur.execute("select value from app_setting where key='port_panel'")
+    row=cur.fetchone(); print(row[0] if row else '')
+  except Exception: pass
 PY
 )
 if [[ -n "${PANEL_PORT_DB:-}" ]]; then
@@ -95,13 +103,13 @@ p=os.environ.get('DATABASE_URL','')
 vals={'OPENVPN_UDP':'1194','OPENVPN_TCP':'1195','OPENVPN_PROTO':'udp','OCSERV_PORT':'8445','OCSERV_TCP':'8445','OCSERV_UDP':'8445','WIREGUARD_PORT':'51820','IRONPANEL_WIREGUARD_MTU':'1280','WIREGUARD_MTU':'1280','IRONPANEL_WIREGUARD_KEEPALIVE':'25','XRAY_PORT':'443','XRAY_API_PORT':'10085','PPTP_PORT':'1723','HYSTERIA2_PORT':'4433','TELEGRAM_PROXY_BASE':'6969','OCSERV_TRANSPORT':'tcp_udp','WIREGUARD_TRANSPORT':'udp','L2TP_TRANSPORT':'udp'}
 mapk={'OPENVPN_UDP':'port_openvpn_udp','OPENVPN_TCP':'port_openvpn_tcp','OPENVPN_PROTO':'openvpn_transport','OCSERV_PORT':'port_ocserv_tcp','OCSERV_TCP':'port_ocserv_tcp','OCSERV_UDP':'port_ocserv_udp','WIREGUARD_PORT':'port_wireguard_udp','IRONPANEL_WIREGUARD_MTU':'wireguard_mtu','WIREGUARD_MTU':'wireguard_mtu','IRONPANEL_WIREGUARD_KEEPALIVE':'wireguard_persistent_keepalive','XRAY_PORT':'port_xray_tcp','XRAY_API_PORT':'port_xray_api','PPTP_PORT':'port_pptp_tcp','HYSTERIA2_PORT':'port_hysteria2_udp','TELEGRAM_PROXY_BASE':'port_telegram_proxy_base','SSH_PORT':'port_ssh_tcp','IRONPANEL_SSH_PORT':'port_ssh_tcp','OCSERV_TRANSPORT':'ocserv_transport','WIREGUARD_TRANSPORT':'wireguard_transport','L2TP_TRANSPORT':'l2tp_transport'}
 if p.startswith('sqlite:///'):
-    db=p.replace('sqlite:///','',1)
-    try:
-        con=sqlite3.connect(db); cur=con.cursor()
-        for env,k in mapk.items():
-            cur.execute('select value from app_setting where key=?',(k,)); row=cur.fetchone()
-            if row and row[0]: vals[env]=str(row[0])
-    except Exception: pass
+  db=p.replace('sqlite:///','',1)
+  try:
+    con=sqlite3.connect(db); cur=con.cursor()
+    for env,k in mapk.items():
+      cur.execute('select value from app_setting where key=?',(k,)); row=cur.fetchone()
+      if row and row[0]: vals[env]=str(row[0])
+  except Exception: pass
 import shlex
 print(' '.join(f'{k}={shlex.quote(str(v))}' for k,v in vals.items()))
 PY
@@ -119,11 +127,13 @@ else
   echo "Fast update: skipped protocol repair; only runtime/auth files are refreshed later."
   if [[ -f "$APP_DIR/scripts/apply_speed_limits.sh" ]]; then bash "$APP_DIR/scripts/apply_speed_limits.sh" --install-service || true; fi
 fi
+
 cat > /etc/systemd/system/ironpanel.service <<SERVICE
 [Unit]
 Description=Ironpanel VPN Management Panel
 StartLimitIntervalSec=0
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -136,6 +146,22 @@ RestartSec=2
 TimeoutStopSec=20
 KillMode=mixed
 User=root
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+
+cat > /etc/systemd/system/ironpanel-iptables-restore.service <<SERVICE
+[Unit]
+Description=IronPanel Restore Saved iptables Rules
+After=network-pre.target
+Before=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c '[ -s /etc/iptables/rules.v4 ] && iptables-restore --noflush < /etc/iptables/rules.v4 || true; [ -s /etc/iptables/rules.v6 ] && ip6tables-restore --noflush < /etc/iptables/rules.v6 || true'
+RemainAfterExit=yes
 
 [Install]
 WantedBy=multi-user.target
@@ -144,7 +170,7 @@ SERVICE
 cat > /etc/systemd/system/ironpanel-usage-sync.service <<USAGESERVICE
 [Unit]
 Description=Ironpanel VPN Traffic Usage Sync
-After=network.target ironpanel.service
+After=network-online.target ironpanel.service
 
 [Service]
 Type=oneshot
@@ -167,7 +193,6 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 USAGETIMER
-
 
 cat > /etc/systemd/system/ironpanel-license-heartbeat.service <<HEARTBEATSERVICE
 [Unit]
@@ -227,7 +252,7 @@ JOBWORKERTIMER
 cat > /etc/systemd/system/ironpanel-sales-bot.service <<SALESBOTSERVICE
 [Unit]
 Description=IronPanel Telegram Sales Bot
-After=network.target ironpanel.service
+After=network-online.target ironpanel.service
 
 [Service]
 Type=simple
@@ -245,7 +270,7 @@ SALESBOTSERVICE
 cat > /etc/systemd/system/ironpanel-admin-bot.service <<ADMINBOTSERVICE
 [Unit]
 Description=IronPanel Telegram Admin Bot
-After=network.target ironpanel.service
+After=network-online.target ironpanel.service
 
 [Service]
 Type=simple
@@ -263,7 +288,7 @@ ADMINBOTSERVICE
 cat > /etc/systemd/system/ironpanel-sales-reminders.service <<SALESREMINDERSERVICE
 [Unit]
 Description=IronPanel Sales Bot Expiry and Traffic Reminders
-After=network.target ironpanel.service
+After=network-online.target ironpanel.service
 
 [Service]
 Type=oneshot
@@ -286,27 +311,11 @@ Persistent=true
 WantedBy=timers.target
 SALESREMINDERTIMER
 
-chmod +x "$APP_DIR/scripts/"*.sh "$APP_DIR/scripts/"*.py 2>/dev/null || true
-chmod +x "$APP_DIR/scripts/update_from_github.sh" "$APP_DIR/scripts/safe_update.sh" 2>/dev/null || true
-systemctl daemon-reload
-for obsolete in ironpanel-legacy-bot ironpanel-simple-install ironpanel-old-updater ironpanel-v14-bot; do
-  systemctl disable --now "$obsolete" >/dev/null 2>&1 || true
-done
-systemctl enable ironpanel >/dev/null 2>&1 || true
-if [[ "$DEFER_RESTART" != "1" ]]; then systemctl restart ironpanel; fi
-systemctl enable --now ironpanel-usage-sync.timer >/dev/null 2>&1 || true
-systemctl enable --now ironpanel-license-heartbeat.timer >/dev/null 2>&1 || true
-systemctl enable --now ironpanel-job-worker.timer >/dev/null 2>&1 || true
-systemctl enable --now ironpanel-sales-bot >/dev/null 2>&1 || true
-bash /opt/ironpanel/scripts/sync_sales_bots.sh >/dev/null 2>&1 || true
-systemctl enable --now ironpanel-admin-bot >/dev/null 2>&1 || true
-systemctl enable --now ironpanel-admin-report.timer >/dev/null 2>&1 || true
-systemctl enable --now ironpanel-sales-reminders.timer >/dev/null 2>&1 || true
-# v17 scheduled full backup timer
+# v17 scheduled admin report & full backup timers (created before daemon-reload/enable)
 cat > /etc/systemd/system/ironpanel-admin-report.service <<ADMINREPORTSERVICE
 [Unit]
 Description=IronPanel Telegram Admin Daily Report
-After=network.target ironpanel.service
+After=network-online.target ironpanel.service
 
 [Service]
 Type=oneshot
@@ -316,6 +325,7 @@ ExecStart=$APP_DIR/.venv/bin/python $APP_DIR/scripts/admin_telegram_report.py
 TimeoutStartSec=30min
 User=root
 ADMINREPORTSERVICE
+
 cat > /etc/systemd/system/ironpanel-admin-report.timer <<ADMINREPORTTIMER
 [Unit]
 Description=Run IronPanel Telegram admin report daily
@@ -333,7 +343,7 @@ ADMINREPORTTIMER
 cat > /etc/systemd/system/ironpanel-backup-v17.service <<'V17BACKUPSERVICE'
 [Unit]
 Description=IronPanel v17 Full Backup
-After=network.target ironpanel.service
+After=network-online.target ironpanel.service
 
 [Service]
 Type=oneshot
@@ -342,6 +352,7 @@ EnvironmentFile=/etc/ironpanel/ironpanel.env
 ExecStart=/opt/ironpanel/.venv/bin/flask --app run.py backup-v17
 User=root
 V17BACKUPSERVICE
+
 cat > /etc/systemd/system/ironpanel-backup-v17.timer <<'V17BACKUPTIMER'
 [Unit]
 Description=Run IronPanel v17 backup daily
@@ -353,14 +364,38 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 V17BACKUPTIMER
+
 cp -f "$APP_DIR/scripts/ironpanel_backup.service" /etc/systemd/system/ironpanel-safe-backup.service 2>/dev/null || true
 cp -f "$APP_DIR/scripts/ironpanel_backup.timer" /etc/systemd/system/ironpanel-safe-backup.timer 2>/dev/null || true
+install_watchdog_unit
+
+chmod +x "$APP_DIR/scripts/"*.sh "$APP_DIR/scripts/"*.py 2>/dev/null || true
+chmod +x "$APP_DIR/scripts/update_from_github.sh" "$APP_DIR/scripts/safe_update.sh" 2>/dev/null || true
+
 systemctl daemon-reload
-systemctl enable --now ironpanel-backup-v17.timer ironpanel-safe-backup.timer >/dev/null 2>&1 || true
+for obsolete in ironpanel-legacy-bot ironpanel-simple-install ironpanel-old-updater ironpanel-v14-bot; do
+  systemctl disable --now "$obsolete" >/dev/null 2>&1 || true
+done
+
+systemctl enable ironpanel-iptables-restore.service >/dev/null 2>&1 || true
+systemctl enable --now ironpanel-watchdog.timer >/dev/null 2>&1 || true
+systemctl enable ironpanel >/dev/null 2>&1 || true
+systemctl enable --now ironpanel-usage-sync.timer >/dev/null 2>&1 || true
+systemctl enable --now ironpanel-license-heartbeat.timer >/dev/null 2>&1 || true
+systemctl enable --now ironpanel-job-worker.timer >/dev/null 2>&1 || true
+systemctl enable --now ironpanel-sales-bot >/dev/null 2>&1 || true
+bash /opt/ironpanel/scripts/sync_sales_bots.sh >/dev/null 2>&1 || true
+systemctl enable --now ironpanel-admin-bot >/dev/null 2>&1 || true
 systemctl enable --now ironpanel-admin-report.timer >/dev/null 2>&1 || true
-if [[ "$DEFER_RESTART" != "1" ]]; then systemctl restart ironpanel; fi
-if [[ "$DEFER_RESTART" != "1" ]]; then systemctl restart ironpanel-sales-bot >/dev/null 2>&1 || true; fi
-if [[ "$DEFER_RESTART" != "1" ]]; then systemctl restart ironpanel-admin-bot >/dev/null 2>&1 || true; fi
+systemctl enable --now ironpanel-sales-reminders.timer >/dev/null 2>&1 || true
+systemctl enable --now ironpanel-backup-v17.timer ironpanel-safe-backup.timer >/dev/null 2>&1 || true
+
+if [[ "$DEFER_RESTART" != "1" ]]; then
+  systemctl restart ironpanel
+  systemctl restart ironpanel-sales-bot >/dev/null 2>&1 || true
+  systemctl restart ironpanel-admin-bot >/dev/null 2>&1 || true
+fi
+
 if [[ "$SKIP_CORE_REPAIR" != "1" ]]; then
   if [[ "$FULL_SERVICE_SYNC" == "1" && -x "$APP_DIR/scripts/ironpanel_doctor.sh" ]]; then
     # Full-sync is explicit; still bound the doctor so an unsupported protocol cannot freeze GitHub update.
@@ -368,18 +403,16 @@ if [[ "$SKIP_CORE_REPAIR" != "1" ]]; then
   fi
 fi
 
-# Build credentials/peers/configs once, after all package/runtime changes. This
-# replaces the old two full syncs and multiple duplicate protocol repair passes.
+# Build credentials/peers/configs once, after all package/runtime changes.
 "$APP_DIR/.venv/bin/python" - <<'PYSYNCFINAL' || true
 from app import create_app
 from app.services.provisioning import sync_all_users
 app=create_app()
 with app.app_context():
-    sync_all_users(restart=True)
+  sync_all_users(restart=True)
 PYSYNCFINAL
 
-# Reconcile the saved edition/license before final validation. On an existing
-# Plus/Pro key this also unlocks protocols that older Free installations left disabled.
+# Reconcile the saved edition/license before final validation.
 if [[ -x "$APP_DIR/scripts/reconcile_license_runtime.sh" ]]; then
   IRONPANEL_RECONCILE_SKIP_PREREQS=1 APP_DIR="$APP_DIR" ETC_DIR="$ETC_DIR" bash "$APP_DIR/scripts/reconcile_license_runtime.sh" || true
 fi
@@ -391,6 +424,7 @@ if [[ "$SKIP_CORE_REPAIR" != "1" && -x "$APP_DIR/scripts/smart_protocol_repair.s
     if [[ "${IRONPANEL_ALLOW_PARTIAL_CORES:-0}" != "1" ]]; then exit 30; fi
   fi
 fi
+
 cat <<INFO
 Ironpanel upgraded.
 VPN cores installed/updated: OpenVPN, WireGuard, Ocserv/Cisco AnyConnect, StrongSwan/IPsec, xl2tpd/L2TP, Xray Core, Hysteria2, Telegram MTProto Proxy.

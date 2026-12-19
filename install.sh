@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# IronPanel installer v19.10.25
+# IronPanel installer v2.2.2
 # One installer only: interactive, simple questions, safe defaults on Enter.
 # Can also bootstrap directly from GitHub when run via curl/wget.
 # Full logs: /var/log/ironpanel-install.log
@@ -149,8 +149,6 @@ wait_for_apt(){
 apt_install(){
   wait_for_apt
   export DEBIAN_FRONTEND=noninteractive
-  echo iptables-persistent iptables-persistent/autosave_v4 boolean true | debconf-set-selections || true
-  echo iptables-persistent iptables-persistent/autosave_v6 boolean true | debconf-set-selections || true
   retry apt-get update -y
   retry apt-get install -y "$@"
 }
@@ -248,6 +246,21 @@ LimitNOFILE=1048576
 WantedBy=multi-user.target
 SERVICE
 
+  cat > /etc/systemd/system/ironpanel-iptables-restore.service <<SERVICE
+[Unit]
+Description=IronPanel Restore Saved iptables Rules
+After=network-pre.target
+Before=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c '[ -s /etc/iptables/rules.v4 ] && iptables-restore --noflush < /etc/iptables/rules.v4 || true; [ -s /etc/iptables/rules.v6 ] && ip6tables-restore --noflush < /etc/iptables/rules.v6 || true'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+
   cat > /etc/systemd/system/ironpanel-usage-sync.service <<SERVICE
 [Unit]
 Description=Ironpanel VPN Traffic Usage Sync
@@ -274,7 +287,6 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 TIMER
-
 
   cat > /etc/systemd/system/ironpanel-license-heartbeat.service <<SERVICE
 [Unit]
@@ -507,11 +519,13 @@ for p in "$PANEL_PORT" "$OPENVPN_UDP" "$OPENVPN_TCP" "$OCSERV_PORT" "$WIREGUARD_
 # deployments get per-protocol health gating instead of the legacy all-core pass.
 EXISTING_IRONPANEL_RUNTIME=0
 if [[ -s "$ETC_DIR/ironpanel.db" && -d "$APP_DIR/app" ]]; then EXISTING_IRONPANEL_RUNTIME=1; fi
-mkdir -p "$APP_DIR" "$ETC_DIR" "$ETC_DIR/profiles"
+mkdir -p "$APP_DIR" "$ETC_DIR" "$ETC_DIR/profiles" /etc/iptables
 backup_existing
 
 info "Installing base dependencies"
-apt_install python3 python3-venv python3-pip nginx snapd openssl curl rsync sqlite3 qrencode iptables-persistent ca-certificates lsof net-tools iproute2 ufw unzip git jq gnupg software-properties-common
+# Note: iptables-persistent conflicts with ufw on Ubuntu 24.04 (Noble).
+# Rule persistence is handled by ironpanel-iptables-restore.service instead.
+apt_install python3 python3-venv python3-pip nginx snapd openssl curl rsync sqlite3 qrencode iptables ca-certificates lsof net-tools iproute2 ufw unzip git jq gnupg software-properties-common
 
 info "Copying project files"
 if [[ "$SCRIPT_DIR" != "$APP_DIR" ]]; then
@@ -581,13 +595,13 @@ settings={
  "first_run_checklist": "1",
 }
 with app.app_context():
-    for k,v in settings.items():
-        row=AppSetting.query.filter_by(key=k).first()
-        if not row:
-            db.session.add(AppSetting(key=k,value=str(v)))
-        elif k not in ("license_key",):
-            row.value=str(v)
-    db.session.commit()
+  for k,v in settings.items():
+    row=AppSetting.query.filter_by(key=k).first()
+    if not row:
+      db.session.add(AppSetting(key=k,value=str(v)))
+    elif k not in ("license_key",):
+      row.value=str(v)
+  db.session.commit()
 PYSET
 
 if [[ "$INSTALL_VPN_CORE" == "1" ]]; then
@@ -620,8 +634,8 @@ from app import create_app
 from app.services.license import check_license
 app=create_app()
 with app.app_context():
-    r=check_license(force=True)
-    print('License:', r.get('license_type'), r.get('status'), 'valid=', r.get('valid'))
+  r=check_license(force=True)
+  print('License:', r.get('license_type'), r.get('status'), 'valid=', r.get('valid'))
 PYLICENSE
 fi
 bash "$APP_DIR/scripts/apply_speed_limits.sh" --install-service >/dev/null 2>&1 || true
@@ -634,6 +648,7 @@ if [[ -f "$APP_DIR/scripts/ironpanel_watchdog.sh" ]]; then chmod +x "$APP_DIR/sc
 cp -f "$APP_DIR/scripts/ironpanel-watchdog.service" /etc/systemd/system/ironpanel-watchdog.service 2>/dev/null || true
 cp -f "$APP_DIR/scripts/ironpanel-watchdog.timer" /etc/systemd/system/ironpanel-watchdog.timer 2>/dev/null || true
 systemctl daemon-reload
+systemctl enable ironpanel-iptables-restore.service >/dev/null 2>&1 || true
 systemctl enable --now ironpanel-watchdog.timer >/dev/null 2>&1 || true
 systemctl enable --now ironpanel >/dev/null 2>&1 || true
 systemctl enable --now ironpanel-usage-sync.timer >/dev/null 2>&1 || true

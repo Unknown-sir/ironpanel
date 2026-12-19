@@ -110,7 +110,6 @@ install_pptpd_from_debian_source(){
   command -v pptpd >/dev/null 2>&1
 }
 
-
 ensure_kernel_prerequisites(){
   local module
   for module in tun wireguard ppp_generic ppp_async ppp_mppe pppol2tp xfrm_user af_key nf_conntrack_pptp nf_nat_pptp; do
@@ -125,9 +124,10 @@ ensure_kernel_prerequisites(){
 }
 install_all_packages(){
   enable_ubuntu_universe
+  # Note: iptables-persistent is intentionally omitted because it conflicts with ufw on Ubuntu 24.04.
   install_packages \
     ca-certificates curl openssl gnupg git jq unzip xz-utils tar rsync sqlite3 \
-    iproute2 iptables iptables-persistent nftables net-tools lsof procps socat kmod \
+    iproute2 iptables nftables net-tools lsof procps socat kmod \
     cron util-linux coreutils findutils grep sed gawk || true
   install_packages openvpn easy-rsa || true
   install_packages wireguard-tools wireguard || install_packages wireguard-tools || true
@@ -156,8 +156,6 @@ server_chain_valid(){
   cert_valid "$1" && cert_valid "$2" || return 1
   openssl verify -CAfile "$1" "$2" >/dev/null 2>&1
 }
-# Fast parse check only. `openssl dhparam -check` performs expensive mathematical
-# validation and used to make normal updates appear frozen even for a healthy PKI.
 dh_valid(){ [[ -s "$1" ]] && timeout 10 openssl dhparam -in "$1" -noout >/dev/null 2>&1; }
 crl_valid(){ [[ -s "$1" ]] && timeout 10 openssl crl -in "$1" -noout >/dev/null 2>&1; }
 tls_crypt_valid(){
@@ -166,10 +164,6 @@ tls_crypt_valid(){
 }
 
 backup_openvpn_files(){
-  # Normal install/update must never copy an entire historical Easy-RSA tree:
-  # panels with thousands of issued certs used to look frozen immediately after
-  # "Selected OpenVPN issuing PKI...". Keep a small recovery snapshot instead.
-  # A full copy is opt-in for operators who explicitly need it.
   local stamp dir f rel
   stamp=$(date +%Y%m%d-%H%M%S)
   dir="/var/backups/ironpanel/protocol-prerequisites/$stamp/openvpn"
@@ -191,8 +185,6 @@ backup_openvpn_files(){
 }
 
 archive_canonical_pki_fast(){
-  # Rename is metadata-only on the same filesystem and preserves every old
-  # client certificate without making update wait for a recursive backup copy.
   local pki="$1" stamp archived
   [[ -e "$pki" ]] || return 0
   stamp=$(date +%Y%m%d-%H%M%S)
@@ -218,13 +210,6 @@ prepare_easyrsa_dir(){
   echo "$dir"
 }
 
-
-# Easy-RSA can be left with a valid CA/key pair but without the small state
-# files/directories required to issue a leaf certificate. This exact partial
-# state was observed on fresh Ubuntu 24.04 installs: ca.crt + ca.key + crl.pem
-# existed while server.crt/server.key/dh.pem were never created. Preserve the
-# existing CA and repair only Easy-RSA bookkeeping instead of creating a second
-# CA or letting OpenVPN start with an incomplete runtime directory.
 ensure_easyrsa_pki_metadata(){
   local pki="$1"
   mkdir -p "$pki/private" "$pki/issued" "$pki/reqs" "$pki/certs_by_serial" "$pki/revoked" \
@@ -232,9 +217,6 @@ ensure_easyrsa_pki_metadata(){
   [[ -e "$pki/index.txt" ]] || : > "$pki/index.txt"
   [[ -s "$pki/serial" ]] || printf '01\n' > "$pki/serial"
   [[ -s "$pki/crlnumber" ]] || printf '01\n' > "$pki/crlnumber"
-  # Allow a replacement server leaf if an interrupted install left a stale
-  # index entry. This does not change the CA and is the Easy-RSA supported
-  # setting for repeated subject names.
   if [[ ! -s "$pki/index.txt.attr" ]]; then
     printf 'unique_subject = no\n' > "$pki/index.txt.attr"
   elif grep -qE '^[[:space:]]*unique_subject[[:space:]]*=' "$pki/index.txt.attr"; then
@@ -247,7 +229,7 @@ ensure_easyrsa_pki_metadata(){
 issue_openvpn_server_identity(){
   local er="$1" pki="$2" idx_backup
   if cert_key_match "$pki/issued/server.crt" "$pki/private/server.key" \
-     && server_chain_valid "$pki/ca.crt" "$pki/issued/server.crt"; then
+    && server_chain_valid "$pki/ca.crt" "$pki/issued/server.crt"; then
     return 0
   fi
 
@@ -260,8 +242,6 @@ issue_openvpn_server_identity(){
     return $?
   fi
 
-  # One bounded recovery retry for a stale/incomplete Easy-RSA database. Only
-  # the old CN=server leaf entry is removed; CA/client records are untouched.
   log 'WARN: first OpenVPN server certificate issuance failed; repairing stale server leaf state and retrying once'
   idx_backup="$pki/index.txt.ironpanel-server-retry-$(date +%Y%m%d-%H%M%S)"
   cp -a "$pki/index.txt" "$idx_backup" 2>/dev/null || true
@@ -279,8 +259,8 @@ issue_openvpn_server_identity(){
 validate_openvpn_runtime_files(){
   local f
   for f in /etc/openvpn/server/ca.crt /etc/openvpn/server/server.crt \
-           /etc/openvpn/server/server.key /etc/openvpn/server/dh.pem \
-           /etc/openvpn/server/tls-crypt.key; do
+    /etc/openvpn/server/server.key /etc/openvpn/server/dh.pem \
+    /etc/openvpn/server/tls-crypt.key; do
     [[ -s "$f" ]] || { log "ERROR: required OpenVPN runtime file is missing/empty: $f"; return 1; }
   done
   cert_valid /etc/openvpn/server/ca.crt || return 1
@@ -312,26 +292,23 @@ restore_openvpn_from_existing_pki(){
 }
 
 build_or_repair_openvpn_pki(){
-  # Health gate for updates/repairs: do not touch APT, regenerate CRLs or validate
-  # DH primes when the active server and the canonical issuing PKI are already
-  # consistent. This makes a healthy OpenVPN stage complete in milliseconds.
   local canonical=/etc/openvpn/easy-rsa/pki
   if command -v openvpn >/dev/null 2>&1 \
-     && [[ -x /etc/openvpn/easy-rsa/easyrsa ]] \
-     && cert_valid /etc/openvpn/server/ca.crt \
-     && cert_valid /etc/openvpn/server/server.crt \
-     && key_valid /etc/openvpn/server/server.key \
-     && cert_key_match /etc/openvpn/server/server.crt /etc/openvpn/server/server.key \
-     && server_chain_valid /etc/openvpn/server/ca.crt /etc/openvpn/server/server.crt \
-     && cert_valid "$canonical/ca.crt" \
-     && key_valid "$canonical/private/ca.key" \
-     && cert_key_match "$canonical/ca.crt" "$canonical/private/ca.key" \
-     && cert_key_match "$canonical/issued/server.crt" "$canonical/private/server.key" \
-     && server_chain_valid "$canonical/ca.crt" "$canonical/issued/server.crt" \
-     && dh_valid "$canonical/dh.pem" \
-     && cmp -s /etc/openvpn/server/ca.crt "$canonical/ca.crt" \
-     && dh_valid /etc/openvpn/server/dh.pem \
-     && tls_crypt_valid /etc/openvpn/server/tls-crypt.key; then
+    && [[ -x /etc/openvpn/easy-rsa/easyrsa ]] \
+    && cert_valid /etc/openvpn/server/ca.crt \
+    && cert_valid /etc/openvpn/server/server.crt \
+    && key_valid /etc/openvpn/server/server.key \
+    && cert_key_match /etc/openvpn/server/server.crt /etc/openvpn/server/server.key \
+    && server_chain_valid /etc/openvpn/server/ca.crt /etc/openvpn/server/server.crt \
+    && cert_valid "$canonical/ca.crt" \
+    && key_valid "$canonical/private/ca.key" \
+    && cert_key_match "$canonical/ca.crt" "$canonical/private/ca.key" \
+    && cert_key_match "$canonical/issued/server.crt" "$canonical/private/server.key" \
+    && server_chain_valid "$canonical/ca.crt" "$canonical/issued/server.crt" \
+    && dh_valid "$canonical/dh.pem" \
+    && cmp -s /etc/openvpn/server/ca.crt "$canonical/ca.crt" \
+    && dh_valid /etc/openvpn/server/dh.pem \
+    && tls_crypt_valid /etc/openvpn/server/tls-crypt.key; then
     log 'OpenVPN canonical PKI/files are healthy; skipping PKI rebuild'
     return 0
   fi
@@ -342,12 +319,6 @@ build_or_repair_openvpn_pki(){
   er=$(prepare_easyrsa_dir) || return 1
   pki="$er/pki"
 
-  # Canonical rule: IronPanel has exactly one issuing PKI, /etc/openvpn/easy-rsa/pki.
-  # Prefer the issuing PKI whose CA matches the *currently active server CA*.
-  # This is important on upgraded systems where an old /etc/openvpn/easy-rsa
-  # may still exist beside a repaired/new PKI. Picking the first valid PKI would
-  # otherwise recreate the exact split-CA failure where server and client certs
-  # are issued by different authorities.
   ca_same(){
     cert_valid "$1" && cert_valid "$2" || return 1
     cmp -s "$1" "$2" && return 0
@@ -358,12 +329,12 @@ build_or_repair_openvpn_pki(){
   }
   candidates=("$pki" /etc/openvpn/easy-rsa-new/pki /etc/openvpn/pki /etc/ironpanel/openvpn-pki)
   if cert_valid /etc/openvpn/server/ca.crt && cert_valid /etc/openvpn/server/server.crt \
-     && server_chain_valid /etc/openvpn/server/ca.crt /etc/openvpn/server/server.crt; then
+    && server_chain_valid /etc/openvpn/server/ca.crt /etc/openvpn/server/server.crt; then
     for candidate in "${candidates[@]}"; do
       [[ -d "$candidate" ]] || continue
       if cert_valid "$candidate/ca.crt" && key_valid "$candidate/private/ca.key" \
-         && cert_key_match "$candidate/ca.crt" "$candidate/private/ca.key" \
-         && ca_same /etc/openvpn/server/ca.crt "$candidate/ca.crt"; then
+        && cert_key_match "$candidate/ca.crt" "$candidate/private/ca.key" \
+        && ca_same /etc/openvpn/server/ca.crt "$candidate/ca.crt"; then
         selected="$candidate"
         log "Selected OpenVPN issuing PKI matching active server CA: $candidate"
         break
@@ -385,8 +356,6 @@ build_or_repair_openvpn_pki(){
     archive_canonical_pki_fast "$pki"
     mkdir -p "$pki"
     log "Copying selected issuing PKI into canonical path: $selected -> $pki"
-    # Bound the copy as a final safety net. This copy is only required when the
-    # active server CA lives in a non-canonical recovery PKI.
     timeout 120 cp -a "$selected/." "$pki/" \
       || { log 'ERROR: timed out while adopting selected OpenVPN PKI'; return 1; }
     log "Adopted OpenVPN issuing PKI from $selected into canonical $pki"
@@ -403,12 +372,9 @@ build_or_repair_openvpn_pki(){
 
   cd "$er"
   ensure_easyrsa_pki_metadata "$pki"
-  # Reuse the already-running server identity when it is valid for this CA.
-  # Otherwise issue a new leaf from the SAME canonical CA. The helper repairs
-  # the partial Easy-RSA state seen on affected fresh Ubuntu 24.04 installs.
   if ! cert_key_match "$pki/issued/server.crt" "$pki/private/server.key" || ! server_chain_valid "$pki/ca.crt" "$pki/issued/server.crt"; then
     if cert_key_match /etc/openvpn/server/server.crt /etc/openvpn/server/server.key \
-       && server_chain_valid "$pki/ca.crt" /etc/openvpn/server/server.crt; then
+      && server_chain_valid "$pki/ca.crt" /etc/openvpn/server/server.crt; then
       mkdir -p "$pki/issued" "$pki/private"
       install -m 644 /etc/openvpn/server/server.crt "$pki/issued/server.crt"
       install -m 600 /etc/openvpn/server/server.key "$pki/private/server.key"
@@ -428,8 +394,6 @@ build_or_repair_openvpn_pki(){
         || { log 'ERROR: timed out or failed generating OpenVPN DH parameters'; return 1; }
     fi
   fi
-  # CRL generation is cheap in normal cases, but on large/old PKIs it can still
-  # delay an upgrade. Preserve a valid CRL and regenerate only when required.
   if ! crl_valid "$pki/crl.pem"; then
     timeout 60 env EASYRSA_BATCH=1 ./easyrsa gen-crl >>"$LOG" 2>&1 || log 'WARN: OpenVPN CRL generation failed/timed out'
   fi
@@ -440,7 +404,6 @@ build_or_repair_openvpn_pki(){
   server_chain_valid "$pki/ca.crt" "$pki/issued/server.crt" || return 1
   dh_valid "$pki/dh.pem" || return 1
 
-  # Always synchronize daemon files FROM the canonical issuing PKI.
   install -m 644 "$pki/ca.crt" /etc/openvpn/server/ca.crt
   install -m 644 "$pki/issued/server.crt" /etc/openvpn/server/server.crt
   install -m 600 "$pki/private/server.key" /etc/openvpn/server/server.key
@@ -468,7 +431,6 @@ build_or_repair_openvpn_pki(){
   [[ -s /etc/openvpn/server/crl.pem ]] && { chown root:root /etc/openvpn/server/crl.pem; chmod 644 /etc/openvpn/server/crl.pem; } || true
   chmod 600 /etc/openvpn/server/server.key /etc/openvpn/server/tls-crypt.key
 
-  # Final invariant checks: server and client issuer path are the same CA.
   cmp -s "$pki/ca.crt" /etc/openvpn/server/ca.crt || { log 'ERROR: OpenVPN canonical CA and server CA differ'; return 1; }
   server_chain_valid /etc/openvpn/server/ca.crt /etc/openvpn/server/server.crt || return 1
   tls_crypt_valid /etc/openvpn/server/tls-crypt.key || return 1

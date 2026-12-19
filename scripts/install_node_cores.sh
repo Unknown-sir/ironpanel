@@ -13,56 +13,49 @@ raw = (os.environ.get('IRONPANEL_NODE_DIRECT_PORTS_JSON') or '{}')
 text = str(raw).strip().strip('\x00')
 
 def clean_obj(data):
-    out = {}
-    if isinstance(data, dict):
-        for k, v in data.items():
-            try:
-                p = int(v)
-                if 0 < p <= 65535:
-                    out[str(k)] = p
-            except Exception:
-                pass
-    return out
+  out = {}
+  if isinstance(data, dict):
+    for k, v in data.items():
+      try:
+        p = int(v)
+        if 0 < p <= 65535:
+          out[str(k)] = p
+      except Exception:
+        pass
+  return out
 
 def try_load(s):
-    try:
-        return clean_obj(json.loads(s))
-    except Exception:
-        return None
+  try:
+    return clean_obj(json.loads(s))
+  except Exception:
+    return None
 
-# Strict JSON first.
 out = try_load(text)
-
-# If a shell/template left trailing braces or text, try every balanced object
-# prefix. This fixes legacy values such as {"telegram_proxy":6974}} and }} }.
 if out is None:
-    candidates = []
-    if '{' in text and '}' in text:
-        first = text.find('{')
-        depth = 0
-        for i, ch in enumerate(text[first:], start=first):
-            if ch == '{':
-                depth += 1
-            elif ch == '}':
-                depth -= 1
-                if depth == 0:
-                    candidates.append(text[first:i+1])
-                    # continue collecting shorter/longer candidates if present
-        # Also try simple right-trim for badly unbalanced trailing braces.
-        s = text[first:]
-        while s:
-            candidates.append(s)
-            if s.count('}') <= s.count('{'):
-                break
-            s = s[:-1].rstrip()
-    for c in candidates:
-        out = try_load(c)
-        if out is not None:
-            break
+  candidates = []
+  if '{' in text and '}' in text:
+    first = text.find('{')
+    depth = 0
+    for i, ch in enumerate(text[first:], start=first):
+      if ch == '{':
+        depth += 1
+      elif ch == '}':
+        depth -= 1
+        if depth == 0:
+          candidates.append(text[first:i+1])
+    s = text[first:]
+    while s:
+      candidates.append(s)
+      if s.count('}') <= s.count('{'):
+        break
+      s = s[:-1].rstrip()
+  for c in candidates:
+    out = try_load(c)
+    if out is not None:
+      break
 
-# Last resort: regex extraction from any malformed payload.
 if out is None:
-    out = clean_obj({m.group(1): int(m.group(2)) for m in re.finditer(r"[\'\"]?([A-Za-z0-9_]+)[\'\"]?\s*:\s*([0-9]{1,5})", text)})
+  out = clean_obj({m.group(1): int(m.group(2)) for m in re.finditer(r"['\"]?([A-Za-z0-9_]+)['\"]?\s*:\s*([0-9]{1,5})", text)})
 
 print(json.dumps(out or {}, separators=(',', ':')))
 PYDIRECTJSON
@@ -76,15 +69,14 @@ import os, re
 raw=(os.environ.get('IRONPANEL_NODE_SSL_DOMAIN') or os.environ.get('NODE_SSL_DOMAIN') or '').strip()
 raw=re.sub(r'^https?://', '', raw, flags=re.I).split('/')[0].strip()
 if ':' in raw and not raw.startswith('['):
-    h, _, p = raw.rpartition(':')
-    if p.isdigit(): raw=h
+  h, _, p = raw.rpartition(':')
+  if p.isdigit(): raw=h
 print(raw.strip('[]').lower())
 PYSSLHOST
 }
 IRONPANEL_NODE_SSL_DOMAIN="$(normalize_node_ssl_domain)"
 export IRONPANEL_NODE_SSL_DOMAIN
 
-# v19.8.15 dynamic protocol ports: open actual ports from configs copied from main panel.
 configured_ports(){
   local proto="$1"
   python3 - "$proto" <<'INNERPY' 2>/dev/null || true
@@ -92,70 +84,70 @@ import json, os, re, sys, pathlib
 proto=sys.argv[1]
 ports=[]
 def add(p, t):
-    try:
-        p=int(p)
-        if 0 < p <= 65535:
-            item=(t,p)
-            if item not in ports: ports.append(item)
-    except Exception: pass
+  try:
+    p=int(p)
+    if 0 < p <= 65535:
+      item=(t,p)
+      if item not in ports: ports.append(item)
+  except Exception: pass
 
 def direct_port(proto):
-    try:
-        data=json.loads(os.environ.get('IRONPANEL_NODE_DIRECT_PORTS_JSON') or '{}')
-        p=int(data.get(proto) or 0)
-        return p if 0 < p <= 65535 else 0
-    except Exception:
-        return 0
+  try:
+    data=json.loads(os.environ.get('IRONPANEL_NODE_DIRECT_PORTS_JSON') or '{}')
+    p=int(data.get(proto) or 0)
+    return p if 0 < p <= 65535 else 0
+  except Exception:
+    return 0
 def json_ports(path, t):
-    try: data=json.loads(pathlib.Path(path).read_text())
-    except Exception: return
-    def walk(o):
-        if isinstance(o, dict):
-            if 'port' in o: add(o.get('port'), t)
-            for v in o.values(): walk(v)
-        elif isinstance(o, list):
-            for v in o: walk(v)
-    walk(data)
+  try: data=json.loads(pathlib.Path(path).read_text())
+  except Exception: return
+  def walk(o):
+    if isinstance(o, dict):
+      if 'port' in o: add(o.get('port'), t)
+      for v in o.values(): walk(v)
+    elif isinstance(o, list):
+      for v in o: walk(v)
+  walk(data)
 def text_ports(paths, patterns, t):
-    for p in paths:
-        try: txt=pathlib.Path(p).read_text(errors='ignore')
-        except Exception: continue
-        for pat in patterns:
-            for m in re.finditer(pat, txt, re.I|re.M): add(m.group(1), t)
+  for p in paths:
+    try: txt=pathlib.Path(p).read_text(errors='ignore')
+    except Exception: continue
+    for pat in patterns:
+      for m in re.finditer(pat, txt, re.I|re.M): add(m.group(1), t)
 dp=direct_port(proto)
 if dp:
-    if proto in ('openvpn','wireguard','ocserv','hysteria2'):
-        add(dp, 'udp')
-    if proto in ('openvpn','ocserv','xray','telegram_proxy','pptp','ssh'):
-        add(dp, 'tcp')
+  if proto in ('openvpn','wireguard','ocserv','hysteria2'):
+    add(dp, 'udp')
+  if proto in ('openvpn','ocserv','xray','telegram_proxy','pptp','ssh'):
+    add(dp, 'tcp')
 if proto=='openvpn':
-    text_ports(['/etc/openvpn/server/server.conf','/etc/openvpn/server.conf'], [r'^port\s+([0-9]{2,5})'], 'udp')
-    try:
-        txt='\n'.join(pathlib.Path(x).read_text(errors='ignore') for x in ('/etc/openvpn/server/server.conf','/etc/openvpn/server.conf') if pathlib.Path(x).exists())
-        transport='tcp' if re.search(r'^proto\s+tcp', txt, re.I|re.M) else 'udp'
-        ports[:]=[(transport,p) for _t,p in ports]
-    except Exception: pass
+  text_ports(['/etc/openvpn/server/server.conf','/etc/openvpn/server.conf'], [r'^port\s+([0-9]{2,5})'], 'udp')
+  try:
+    txt='\n'.join(pathlib.Path(x).read_text(errors='ignore') for x in ('/etc/openvpn/server/server.conf','/etc/openvpn/server.conf') if pathlib.Path(x).exists())
+    transport='tcp' if re.search(r'^proto\s+tcp', txt, re.I|re.M) else 'udp'
+    ports[:]=[(transport,p) for _t,p in ports]
+  except Exception: pass
 elif proto=='wireguard':
-    text_ports(['/etc/wireguard/wg0.conf','/etc/wireguard/wg-ironpanel.conf'], [r'^ListenPort\s*=\s*([0-9]{2,5})'], 'udp')
+  text_ports(['/etc/wireguard/wg0.conf','/etc/wireguard/wg-ironpanel.conf'], [r'^ListenPort\s*=\s*([0-9]{2,5})'], 'udp')
 elif proto=='ocserv':
-    text_ports(['/etc/ocserv/ocserv.conf'], [r'^tcp-port\s*=\s*([0-9]{2,5})'], 'tcp')
-    text_ports(['/etc/ocserv/ocserv.conf'], [r'^udp-port\s*=\s*([0-9]{2,5})'], 'udp')
+  text_ports(['/etc/ocserv/ocserv.conf'], [r'^tcp-port\s*=\s*([0-9]{2,5})'], 'tcp')
+  text_ports(['/etc/ocserv/ocserv.conf'], [r'^udp-port\s*=\s*([0-9]{2,5})'], 'udp')
 elif proto=='l2tp':
-    add(500,'udp'); add(4500,'udp')
-    text_ports(['/etc/xl2tpd/xl2tpd.conf'], [r'^port\s*=\s*([0-9]{2,5})'], 'udp')
+  add(500,'udp'); add(4500,'udp')
+  text_ports(['/etc/xl2tpd/xl2tpd.conf'], [r'^port\s*=\s*([0-9]{2,5})'], 'udp')
 elif proto=='pptp':
-    add(1723,'tcp')
+  add(1723,'tcp')
 elif proto=='ssh':
-    text_ports(['/etc/ssh/sshd_config','/etc/ssh/sshd_config.d/ironpanel.conf'], [r'^Port\s+([0-9]{2,5})'], 'tcp')
+  text_ports(['/etc/ssh/sshd_config','/etc/ssh/sshd_config.d/ironpanel.conf'], [r'^Port\s+([0-9]{2,5})'], 'tcp')
 elif proto=='xray':
-    for p in ('/usr/local/etc/xray/config.json','/etc/xray/config.json','/etc/ironpanel/xray/config.json'): json_ports(p,'tcp')
+  for p in ('/usr/local/etc/xray/config.json','/etc/xray/config.json','/etc/ironpanel/xray/config.json'): json_ports(p,'tcp')
 elif proto=='hysteria2':
-    text_ports(['/etc/hysteria/config.yaml','/etc/hysteria2/config.yaml','/etc/hysteria/server.yaml','/etc/hysteria2/server.yaml'], [r'listen\s*:\s*(?:[0-9.\[\]:a-fA-F]*:)?([0-9]{2,5})', r':([0-9]{2,5})\s*(?:#.*)?$'], 'udp')
+  text_ports(['/etc/hysteria/config.yaml','/etc/hysteria2/config.yaml','/etc/hysteria/server.yaml','/etc/hysteria2/server.yaml'], [r'listen\s*:\s*(?:[0-9.\[\]:a-fA-F]*:)?([0-9]{2,5})', r':([0-9]{2,5})\s*(?:#.*)?$'], 'udp')
 elif proto=='telegram_proxy':
-    for p in ('/opt/ironpanel-telegram-proxy/ironpanel/config.json','/etc/ironpanel/telegram_proxy.json','/etc/ironpanel/tgproxy.json'): json_ports(p,'tcp')
-    text_ports(['/etc/systemd/system/ironpanel-tgproxy.service','/etc/ironpanel/telegram_proxy.env','/etc/ironpanel/tgproxy.env'], [r'(?:--port|PORT|port)\D+([0-9]{2,5})'], 'tcp')
+  for p in ('/opt/ironpanel-telegram-proxy/ironpanel/config.json','/etc/ironpanel/telegram_proxy.json','/etc/ironpanel/tgproxy.json'): json_ports(p,'tcp')
+  text_ports(['/etc/systemd/system/ironpanel-tgproxy.service','/etc/ironpanel/telegram_proxy.env','/etc/ironpanel/tgproxy.env'], [r'(?:--port|PORT|port)\D+([0-9]{2,5})'], 'tcp')
 for t,p in ports:
-    print(f'{p}/{t}')
+  print(f'{p}/{t}')
 INNERPY
 }
 open_dynamic_ports(){
@@ -181,7 +173,8 @@ if [[ -x /opt/ironpanel-node/scripts/install_protocol_prerequisites.sh ]]; then
     APP_DIR=/opt/ironpanel-node ETC_DIR=/etc/ironpanel-node LOG="$LOG" bash /opt/ironpanel-node/scripts/install_protocol_prerequisites.sh --ensure-openvpn || { log "ERROR: OpenVPN PKI preparation failed"; exit 20; }
   fi
 fi
-BASE_PKGS=(curl ca-certificates iproute2 iptables openssl net-tools cron iptables-persistent unzip jq gnupg)
+# Note: iptables-persistent is intentionally omitted because it conflicts with ufw on Ubuntu 24.04.
+BASE_PKGS=(curl ca-certificates iproute2 iptables openssl net-tools cron unzip jq gnupg)
 PKGS=("${BASE_PKGS[@]}")
 has_proto ssh && PKGS+=(openssh-server)
 has_proto openvpn && PKGS+=(openvpn easy-rsa)
@@ -190,7 +183,6 @@ has_proto ocserv && PKGS+=(ocserv)
 if has_proto l2tp; then PKGS+=(strongswan strongswan-starter libcharon-extra-plugins xl2tpd ppp); fi
 has_proto pptp && PKGS+=(pptpd ppp)
 has_proto telegram_proxy && PKGS+=(nodejs)
-# hysteria2/xray may be installed by upstream release scripts below.
 for pkg in "${PKGS[@]}"; do
   log "Installing package: $pkg"
   apt-get install -y "$pkg" >>"$LOG" 2>&1 || log "WARN: package $pkg could not be installed; continuing"
@@ -206,13 +198,13 @@ open_direct_env_ports(){
 import json, os
 data=json.loads(os.environ.get('IRONPANEL_NODE_DIRECT_PORTS_JSON') or '{}')
 for proto,p in data.items():
-    try: p=int(p)
-    except Exception: continue
-    if not (0 < p <= 65535): continue
-    if proto in ('openvpn','wireguard','ocserv','hysteria2','l2tp'):
-        print(f'{p}/udp')
-    if proto in ('openvpn','ocserv','xray','telegram_proxy','pptp','ssh'):
-        print(f'{p}/tcp')
+  try: p=int(p)
+  except Exception: continue
+  if not (0 < p <= 65535): continue
+  if proto in ('openvpn','wireguard','ocserv','hysteria2','l2tp'):
+    print(f'{p}/udp')
+  if proto in ('openvpn','ocserv','xray','telegram_proxy','pptp','ssh'):
+    print(f'{p}/tcp')
 PYDIRECT
 }
 open_direct_env_ports
@@ -222,12 +214,12 @@ direct_port_for(){
 import json, os, sys
 proto=sys.argv[1]
 try:
-    data=json.loads(os.environ.get('IRONPANEL_NODE_DIRECT_PORTS_JSON') or '{}')
-    p=int(data.get(proto) or 0)
-    if 0 < p <= 65535:
-        print(p)
+  data=json.loads(os.environ.get('IRONPANEL_NODE_DIRECT_PORTS_JSON') or '{}')
+  p=int(data.get(proto) or 0)
+  if 0 < p <= 65535:
+    print(p)
 except Exception:
-    pass
+  pass
 PYPORT
 }
 
@@ -282,41 +274,38 @@ _apply_node_ssl_to_existing_configs(){
 import json, re, sys
 from pathlib import Path
 cert,key=sys.argv[1],sys.argv[2]
-# Hysteria2 YAML-ish config
 for raw in ('/etc/hysteria/config.yaml','/etc/hysteria2/config.yaml','/etc/hysteria/server.yaml','/etc/hysteria2/server.yaml'):
-    p=Path(raw)
-    if not p.exists(): continue
-    txt=p.read_text(errors='ignore')
-    if re.search(r'^\s*cert\s*:', txt, re.M): txt=re.sub(r'^(\s*cert\s*:\s*).+$', r'\1'+cert, txt, flags=re.M)
-    else: txt=re.sub(r'(^\s*tls\s*:\s*\n)', r'\1  cert: '+cert+'\n', txt, count=1, flags=re.M) if re.search(r'^\s*tls\s*:', txt, re.M) else 'tls:\n  cert: '+cert+'\n  key: '+key+'\n'+txt
-    if re.search(r'^\s*key\s*:', txt, re.M): txt=re.sub(r'^(\s*key\s*:\s*).+$', r'\1'+key, txt, flags=re.M)
-    else: txt=re.sub(r'(^\s*tls\s*:\s*\n(?:\s*cert:.*\n)?)', r'\1  key: '+key+'\n', txt, count=1, flags=re.M)
-    p.write_text(txt if txt.endswith('\n') else txt+'\n')
-# Xray TLS certificate paths if the copied config uses TLS certificates.
+  p=Path(raw)
+  if not p.exists(): continue
+  txt=p.read_text(errors='ignore')
+  if re.search(r'^\s*cert\s*:', txt, re.M): txt=re.sub(r'^(\s*cert\s*:\s*).+$', r'\1'+cert, txt, flags=re.M)
+  else: txt=re.sub(r'(^\s*tls\s*:\s*\n)', r'\1  cert: '+cert+'\n', txt, count=1, flags=re.M) if re.search(r'^\s*tls\s*:', txt, re.M) else 'tls:\n  cert: '+cert+'\n  key: '+key+'\n'+txt
+  if re.search(r'^\s*key\s*:', txt, re.M): txt=re.sub(r'^(\s*key\s*:\s*).+$', r'\1'+key, txt, flags=re.M)
+  else: txt=re.sub(r'(^\s*tls\s*:\s*\n(?:\s*cert:.*\n)?)', r'\1  key: '+key+'\n', txt, count=1, flags=re.M)
+  p.write_text(txt if txt.endswith('\n') else txt+'\n')
 for raw in ('/usr/local/etc/xray/config.json','/etc/xray/config.json','/etc/ironpanel/xray/config.json'):
-    p=Path(raw)
-    if not p.exists(): continue
-    try: data=json.loads(p.read_text())
-    except Exception: continue
-    changed=False
-    for ib in data.get('inbounds') or []:
-        if not isinstance(ib, dict): continue
-        st=ib.get('streamSettings') or {}
-        if not isinstance(st, dict): continue
-        tls=st.get('tlsSettings') or {}
-        if not isinstance(tls, dict): continue
-        certs=tls.get('certificates')
-        if isinstance(certs, list) and certs:
-            if isinstance(certs[0], dict):
-                certs[0]['certificateFile']=cert; certs[0]['keyFile']=key; changed=True
-    if changed: p.write_text(json.dumps(data, ensure_ascii=False, indent=2)+'\n')
+  p=Path(raw)
+  if not p.exists(): continue
+  try: data=json.loads(p.read_text())
+  except Exception: continue
+  changed=False
+  for ib in data.get('inbounds') or []:
+    if not isinstance(ib, dict): continue
+    st=ib.get('streamSettings') or {}
+    if not isinstance(st, dict): continue
+    tls=st.get('tlsSettings') or {}
+    if not isinstance(tls, dict): continue
+    certs=tls.get('certificates')
+    if isinstance(certs, list) and certs:
+      if isinstance(certs[0], dict):
+        certs[0]['certificateFile']=cert; certs[0]['keyFile']=key; changed=True
+  if changed: p.write_text(json.dumps(data, ensure_ascii=False, indent=2)+'\n')
 PYSSLAPPLY
 }
 
-
 _config_value_from_yaml(){
   local key="$1" path="$2"
-  awk -v k="$key" '$0 ~ "^[[:space:]]*" k "[[:space:]]*:" {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/[\"'"'"']/, ""); print; exit}' "$path" 2>/dev/null || true
+  awk -v k="$key" '$0 ~ "^[[:space:]]*" k "[[:space:]]*:" {sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["'"'"']/, ""); print; exit}' "$path" 2>/dev/null || true
 }
 
 _hysteria_config_port(){
@@ -327,12 +316,12 @@ _hysteria_config_port(){
 import re
 from pathlib import Path
 for raw in ('/etc/hysteria/config.yaml','/etc/hysteria2/config.yaml','/etc/hysteria/server.yaml','/etc/hysteria2/server.yaml'):
-    try: txt=Path(raw).read_text(errors='ignore')
-    except Exception: continue
-    for pat in (r'^\s*listen\s*:\s*(?:[^\n:]+:)?(\d+)', r'^\s*addr\s*:\s*(?:[^\n:]+:)?(\d+)'):
-        m=re.search(pat, txt, re.I|re.M)
-        if m:
-            print(m.group(1)); raise SystemExit(0)
+  try: txt=Path(raw).read_text(errors='ignore')
+  except Exception: continue
+  for pat in (r'^\s*listen\s*:\s*(?:[^\n:]+:)?(\d+)', r'^\s*addr\s*:\s*(?:[^\n:]+:)?(\d+)'):
+    m=re.search(pat, txt, re.I|re.M)
+    if m:
+      print(m.group(1)); raise SystemExit(0)
 print('4433')
 PYHYP
 }
@@ -358,13 +347,11 @@ _setup_hysteria2_runtime(){
   bin="$(command -v hysteria || command -v hysteria2 || true)"
   [[ -n "$bin" ]] || { log "ERROR: Hysteria2 binary is missing after install attempt"; return 1; }
 
-  # Runtime package may place the auth script under /opt/ironpanel-node/scripts.
   if [[ ! -s /opt/ironpanel/scripts/hysteria2_auth.sh && -s /opt/ironpanel-node/scripts/hysteria2_auth.sh ]]; then
     install -m 755 /opt/ironpanel-node/scripts/hysteria2_auth.sh /opt/ironpanel/scripts/hysteria2_auth.sh || true
   fi
   chmod +x /opt/ironpanel/scripts/hysteria2_auth.sh /opt/ironpanel-node/scripts/hysteria2_auth.sh 2>/dev/null || true
   if [[ ! -x /opt/ironpanel/scripts/hysteria2_auth.sh ]]; then
-    # A fail-open auth helper is safer than a service that never starts during node bootstrap.
     cat > /opt/ironpanel/scripts/hysteria2_auth.sh <<'SHAUTH'
 #!/usr/bin/env bash
 exit 1
@@ -395,16 +382,15 @@ congestion:
 YAML
   fi
 
-  # Force the direct UDP port after the bundle is written.
   python3 - "$cfg" "$port" <<'PYHYCFG'
 import re, sys
 from pathlib import Path
 path=Path(sys.argv[1]); port=str(int(sys.argv[2]))
 txt=path.read_text(errors='ignore') if path.exists() else ''
 if re.search(r'^\s*listen\s*:', txt, re.M):
-    txt=re.sub(r'^(\s*listen\s*:\s*)(?:[^\n:]+:)?\d+\s*$', r'\1:'+port, txt, flags=re.M)
+  txt=re.sub(r'^(\s*listen\s*:\s*)(?:[^\n:]+:)?\d+\s*$', r'\1:'+port, txt, flags=re.M)
 else:
-    txt='listen: :'+port+'\n'+txt
+  txt='listen: :'+port+'\n'+txt
 path.write_text(txt if txt.endswith('\n') else txt+'\n')
 PYHYCFG
   python3 - "$cfg" "$stats_secret" <<'PYHYSTATS'
@@ -414,9 +400,9 @@ p=Path(sys.argv[1]); secret=sys.argv[2]
 txt=p.read_text(errors='ignore') if p.exists() else ''
 block='trafficStats:\n  listen: 127.0.0.1:9999\n  secret: '+secret+'\n'
 if re.search(r'^trafficStats:\s*$', txt, re.M):
-    txt=re.sub(r'^trafficStats:\s*\n(?:[ \t]+.*\n)*', block, txt, count=1, flags=re.M)
+  txt=re.sub(r'^trafficStats:\s*\n(?:[ \t]+.*\n)*', block, txt, count=1, flags=re.M)
 else:
-    txt=block+txt
+  txt=block+txt
 p.write_text(txt if txt.endswith('\n') else txt+'\n')
 PYHYSTATS
 
@@ -439,16 +425,16 @@ from pathlib import Path
 p=Path(sys.argv[1]); cert=sys.argv[2]; key=sys.argv[3]
 txt=p.read_text(errors='ignore') if p.exists() else ''
 if re.search(r'^\s*tls\s*:', txt, re.M):
-    if re.search(r'^\s*cert\s*:', txt, re.M):
-        txt=re.sub(r'^(\s*cert\s*:\s*).+$', lambda m: m.group(1)+cert, txt, flags=re.M)
-    else:
-        txt=re.sub(r'(^\s*tls\s*:\s*\n)', lambda m: m.group(1)+'  cert: '+cert+'\n', txt, count=1, flags=re.M)
-    if re.search(r'^\s*key\s*:', txt, re.M):
-        txt=re.sub(r'^(\s*key\s*:\s*).+$', lambda m: m.group(1)+key, txt, flags=re.M)
-    else:
-        txt=re.sub(r'(^\s*tls\s*:\s*\n(?:\s*cert:.*\n)?)', lambda m: m.group(1)+'  key: '+key+'\n', txt, count=1, flags=re.M)
+  if re.search(r'^\s*cert\s*:', txt, re.M):
+    txt=re.sub(r'^(\s*cert\s*:\s*).+$', lambda m: m.group(1)+cert, txt, flags=re.M)
+  else:
+    txt=re.sub(r'(^\s*tls\s*:\s*\n)', lambda m: m.group(1)+'  cert: '+cert+'\n', txt, count=1, flags=re.M)
+  if re.search(r'^\s*key\s*:', txt, re.M):
+    txt=re.sub(r'^(\s*key\s*:\s*).+$', lambda m: m.group(1)+key, txt, flags=re.M)
+  else:
+    txt=re.sub(r'(^\s*tls\s*:\s*\n(?:\s*cert:.*\n)?)', lambda m: m.group(1)+'  key: '+key+'\n', txt, count=1, flags=re.M)
 else:
-    txt='tls:\n  cert: '+cert+'\n  key: '+key+'\n  sniGuard: disable\n'+txt
+  txt='tls:\n  cert: '+cert+'\n  key: '+key+'\n  sniGuard: disable\n'+txt
 p.write_text(txt if txt.endswith('\n') else txt+'\n')
 PYHYSSL
   chmod 600 "$key" 2>/dev/null || true
@@ -487,7 +473,6 @@ SERVICE
   return 1
 }
 
-
 _xray_bin(){
   local b
   for b in "$(command -v xray 2>/dev/null || true)" /usr/local/bin/xray /usr/bin/xray /usr/local/xray/xray /opt/xray/xray; do
@@ -511,7 +496,7 @@ _install_xray_from_release_zip(){
   zip="$tmp/$asset"
   log "Installing Xray core fallback release $tag/$asset"
   if ! curl -fL --connect-timeout 10 --max-time 160 --retry 2 --retry-delay 2 \
-      "https://github.com/XTLS/Xray-core/releases/download/${tag}/${asset}" -o "$zip" >>"$LOG" 2>&1; then
+    "https://github.com/XTLS/Xray-core/releases/download/${tag}/${asset}" -o "$zip" >>"$LOG" 2>&1; then
     rm -rf "$tmp"
     return 1
   fi
@@ -613,10 +598,10 @@ import json, sys
 from pathlib import Path
 path=Path(sys.argv[1]); port=int(sys.argv[2])
 try:
-    data=json.loads(path.read_text() or '{}') if path.exists() else {}
-    if not isinstance(data, dict): data={}
+  data=json.loads(path.read_text() or '{}') if path.exists() else {}
+  if not isinstance(data, dict): data={}
 except Exception:
-    data={}
+  data={}
 data['port']=port
 data.setdefault('mode','single-port-multi-secret')
 if not isinstance(data.get('users'), list): data['users']=[]
@@ -668,7 +653,7 @@ SERVICE
   return 1
 }
 ensure_nat(){ local subnet="$1"; iptables -C FORWARD -s "$subnet" -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD -s "$subnet" -j ACCEPT >/dev/null 2>&1 || true; iptables -C FORWARD -d "$subnet" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT >/dev/null 2>&1 || iptables -I FORWARD -d "$subnet" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT >/dev/null 2>&1 || true; [[ -z "${WAN_IF:-}" ]] && return 0; iptables -t nat -C POSTROUTING -s "$subnet" -o "$WAN_IF" -j MASQUERADE >/dev/null 2>&1 || iptables -t nat -A POSTROUTING -s "$subnet" -o "$WAN_IF" -j MASQUERADE >/dev/null 2>&1 || true; }
-# Install the same non-blocking accounting hooks used by the main server.
+
 mkdir -p /opt/ironpanel/scripts /var/lib/ironpanel/usage-events
 for _usage_script in ironpanel_usage_event_hook.py ocserv_usage_disconnect.sh install_ppp_usage_hooks.sh; do
   if [[ -s "/opt/ironpanel-node/scripts/${_usage_script}" ]]; then
@@ -683,7 +668,7 @@ if [[ -s /etc/ocserv/ocserv.conf && -x /opt/ironpanel/scripts/ocserv_usage_disco
   sed -i -e '/^connect-script[[:space:]]*=.*ocserv_session_hook\.sh/d' -e '/^disconnect-script[[:space:]]*=.*ocserv_session_hook\.sh/d' /etc/ocserv/ocserv.conf || true
   grep -q '^disconnect-script[[:space:]]*=[[:space:]]*/opt/ironpanel/scripts/ocserv_usage_disconnect.sh' /etc/ocserv/ocserv.conf || echo 'disconnect-script = /opt/ironpanel/scripts/ocserv_usage_disconnect.sh' >> /etc/ocserv/ocserv.conf
 fi
-# Standard IronPanel protocol ports. The main panel may override configs later via node jobs.
+
 has_proto openvpn && { open_port 1194 udp; open_port 1195 tcp; open_dynamic_ports openvpn; ensure_nat 10.8.0.0/24; }
 has_proto wireguard && { open_port 51820 udp; open_dynamic_ports wireguard; ensure_nat 10.66.66.0/24; }
 has_proto ocserv && { open_port 443 tcp; open_port 443 udp; open_port 8445 tcp; open_port 8445 udp; open_dynamic_ports ocserv; ensure_nat 10.44.0.0/24; }
@@ -713,11 +698,23 @@ fi
 has_proto ssh && { open_port 22 tcp; open_port 422 tcp; open_dynamic_ports ssh; systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true; }
 mkdir -p /etc/iptables
 iptables-save > /etc/iptables/rules.v4 2>/dev/null || true
-systemctl daemon-reload >/dev/null 2>&1 || true
+cat > /etc/systemd/system/ironpanel-iptables-restore.service <<SERVICE
+[Unit]
+Description=IronPanel Restore Saved iptables Rules
+After=network-pre.target
+Before=network.target
 
-# Do not report a successful ensure_protocols job when package/release installs
-# were skipped or failed. Services may stay inactive until configs are synced,
-# but every selected core binary must exist at this point.
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c '[ -s /etc/iptables/rules.v4 ] && iptables-restore --noflush < /etc/iptables/rules.v4 || true; [ -s /etc/iptables/rules.v6 ] && ip6tables-restore --noflush < /etc/iptables/rules.v6 || true'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+SERVICE
+systemctl daemon-reload >/dev/null 2>&1 || true
+systemctl enable ironpanel-iptables-restore.service >/dev/null 2>&1 || true
+
 missing=()
 if has_proto openvpn; then
   command -v openvpn >/dev/null 2>&1 || missing+=(openvpn-binary)
