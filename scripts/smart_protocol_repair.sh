@@ -24,13 +24,13 @@ PY="$APP_DIR/.venv/bin/python"
 ACTIVE='openvpn,xray'
 if [[ -d "$APP_DIR/app" ]]; then
   ACTIVE=$(
-    cd "$APP_DIR" && "$PY" - <<'PY' 2>/dev/null || true
+    cd "$APP_DIR" && "$PY" - <<'PY' 2>/dev/null
 from app import create_app
 from app.services.provisioning import active_protocols
 app=create_app()
 with app.app_context(): print(','.join(active_protocols()))
 PY
-  )
+  ) || true
 fi
 [[ -n "$ACTIVE" ]] || ACTIVE='openvpn,xray'
 contains(){ [[ ",$ACTIVE," == *",$1,"* ]]; }

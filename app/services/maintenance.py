@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
-import shlex
 import os
 import platform
+import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -154,6 +155,9 @@ def doctor_status() -> Dict:
             unit = svc["fallback_unit"]
         exists = _unit_exists(unit)
         if not exists:
+            if svc.get("category") == "node":
+                rows.append(_status_row(svc["id"], svc["label"], svc["category"], True, "not-applicable", f"Optional node unit not installed on master: {svc['unit']}", ""))
+                continue
             rows.append(_status_row(svc["id"], svc["label"], svc["category"], False, "missing", f"Unit not found: {svc['unit']}", svc.get("repair", "all"), "danger"))
             continue
         ok, state = _unit_active(unit)
@@ -301,10 +305,6 @@ def doctor_repair(target: str = "all") -> tuple[bool, str]:
     script_dir = app_dir / "scripts"
     cmds = []
     if target == "all":
-        # Lean full repair: do not run install_vpn_core.sh by default because it
-        # performs apt operations and restarts every core. Individual repair
-        # scripts install their missing package when needed and are capped by
-        # timeout to protect the web panel.
         cmds.extend([
             "systemctl daemon-reload || true",
             _repair_script_command(script_dir, "repair_db.sh", 90),
@@ -339,9 +339,6 @@ def doctor_repair(target: str = "all") -> tuple[bool, str]:
     out = ((p.stdout or "") + (p.stderr or ""))[-12000:]
     try:
         apply_runtime_configs()
-        # Do not restart every core after Health Doctor. Repair scripts have
-        # already restarted only the services they changed; user/password sync is
-        # safe without service restarts and avoids disconnect spikes.
         sync_all_users(restart=False)
     except Exception as exc:
         out += f"\nRuntime sync warning: {exc}"

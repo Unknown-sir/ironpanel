@@ -236,7 +236,7 @@ issue_openvpn_server_identity(){
   ensure_easyrsa_pki_metadata "$pki"
   rm -f "$pki/issued/server.crt" "$pki/private/server.key" "$pki/reqs/server.req"
   cd "$er"
-  if timeout 180 env EASYRSA_BATCH=1 EASYRSA_REQ_CN=server ./easyrsa build-server-full server nopass >>"$LOG" 2>&1; then
+  if timeout 180 env EASYRSA_BATCH=1 ./easyrsa build-server-full server nopass >>"$LOG" 2>&1; then
     cert_key_match "$pki/issued/server.crt" "$pki/private/server.key" \
       && server_chain_valid "$pki/ca.crt" "$pki/issued/server.crt"
     return $?
@@ -250,7 +250,7 @@ issue_openvpn_server_identity(){
     mv "$pki/index.txt.tmp" "$pki/index.txt"
   fi
   rm -f "$pki/issued/server.crt" "$pki/private/server.key" "$pki/reqs/server.req"
-  timeout 180 env EASYRSA_BATCH=1 EASYRSA_REQ_CN=server ./easyrsa build-server-full server nopass >>"$LOG" 2>&1 \
+  timeout 180 env EASYRSA_BATCH=1 ./easyrsa build-server-full server nopass >>"$LOG" 2>&1 \
     || { log 'ERROR: OpenVPN server certificate generation failed after recovery retry'; return 1; }
   cert_key_match "$pki/issued/server.crt" "$pki/private/server.key" \
     && server_chain_valid "$pki/ca.crt" "$pki/issued/server.crt"
